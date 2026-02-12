@@ -2,6 +2,8 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const pool = require('./db');
+const { generateUniqueBetaCode } = require('./codeGenerator');
+const { sendBetaWelcomeEmail, sendBetaReminderEmail } = require('./email');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -38,15 +40,42 @@ app.post('/api/beta-signups', async (req, res) => {
   }
 
   try {
-    await pool.query(
-      `INSERT INTO beta_signups
-        (name, email, company, role, team_size, primary_channel, use_case, goals)
-      VALUES
-        ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [name, email, company, role, teamSize, primaryChannel, useCase, goals]
+    // Check if this email is already registered
+    const existing = await pool.query(
+      'SELECT name, beta_code FROM beta_signups WHERE email = $1',
+      [email]
     );
 
-    return res.status(201).json({ success: true });
+    if (existing.rows.length > 0) {
+      const { name: existingName, beta_code: existingCode } = existing.rows[0];
+
+      // Resend their existing code with the reminder template
+      if (existingCode) {
+        sendBetaReminderEmail(email, existingName, existingCode).catch((err) => {
+          console.error('Failed to send beta reminder email:', err);
+        });
+      }
+
+      return res.status(409).json({ error: 'This email is already registered for the beta program.' });
+    }
+
+    // Generate a unique beta code
+    const betaCode = await generateUniqueBetaCode(pool);
+
+    await pool.query(
+      `INSERT INTO beta_signups
+        (name, email, company, role, team_size, primary_channel, use_case, goals, beta_code)
+      VALUES
+        ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [name, email, company, role, teamSize, primaryChannel, useCase, goals, betaCode]
+    );
+
+    // Send welcome email in the background (fire-and-forget)
+    sendBetaWelcomeEmail(email, name, betaCode).catch((err) => {
+      console.error('Failed to send beta welcome email:', err);
+    });
+
+    return res.status(201).json({ success: true, betaCode });
   } catch (err) {
     console.error('Error saving beta signup:', err);
     return res.status(500).json({ error: 'Failed to save signup.' });

@@ -23,9 +23,28 @@ const initDb = async () => {
         primary_channel TEXT,
         use_case TEXT,
         goals TEXT,
+        beta_code TEXT UNIQUE,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
     `);
+
+    // Migration: add beta_code column if the table already existed without it
+    await pool.query(`
+      ALTER TABLE beta_signups ADD COLUMN IF NOT EXISTS beta_code TEXT UNIQUE
+    `);
+
+    // Migration: add unique constraint on email if not already present
+    await pool.query(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint WHERE conname = 'beta_signups_email_unique'
+        ) THEN
+          ALTER TABLE beta_signups ADD CONSTRAINT beta_signups_email_unique UNIQUE (email);
+        END IF;
+      END $$
+    `);
+
     console.log('PostgreSQL database initialized');
   } catch (err) {
     console.error('Error initializing database:', err);
